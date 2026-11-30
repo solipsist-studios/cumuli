@@ -1,7 +1,15 @@
 # Changelog
 
-## Unreleased
+## 0.2.1
 
+Pins cumuli-core 0.2.0, cumuli-trainer 0.2.1 and camera-calibration 0.2.0.
+
+- `build_flipbook_4dgs_dataset.py --camera_weights LABEL=WEIGHT` writes a
+  camera's `loss_weight`, so it can count more or less in training than the
+  others.
+- Through cumuli-trainer 0.2.1, training cameras may have different image sizes.
+- cumuli-trainer 0.2.0 and cumuli-core 0.2.0 are now the pinned versions, which
+  adds the TRiGS representation.
 - Frame image formats. Frames can be written as lossless or lossy WebP, not
   only PNG. `.webp` with no quality is lossless; a quality (1-100) makes a lossy
   WebP whose alpha channel stays lossless. A quality with `.png` or `.jpg` is an
