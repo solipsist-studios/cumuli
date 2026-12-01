@@ -269,6 +269,9 @@ def main():
                         help='maps frame i to time i/fps seconds (default: 30)')
     parser.add_argument('--downscale', type=int, default=4,
                         help='integer image downscale factor (default: 4)')
+    parser.add_argument('--camera_weights', nargs='*', default=[], metavar='LABEL=W',
+                        help='how much a camera counts in the photometric loss, '
+                             'written as loss_weight on its entries (others are 1)')
     parser.add_argument('--test_cameras', nargs='*', default=[],
                         help='camera labels held out into transforms_test.json '
                              '(also written flat into eval_gt_flat/). Use ONE for '
@@ -508,6 +511,14 @@ def main():
         print(f'  sub-frame timing: {len(named)}/{len(labels)} cameras, offsets '
               f'{min(named.values(), default=0) * 1e3:+.2f} to {max(named.values(), default=0) * 1e3:+.2f} ms')
 
+    camera_weights = {}
+    for item in args.camera_weights:
+        label, _, value = item.partition('=')
+        if label not in rig or not value or float(value) < 0:
+            sys.exit(f'ERROR: --camera_weights {item}: expected LABEL=WEIGHT with '
+                     'a camera of the rig and a weight of 0 or more')
+        camera_weights[label] = float(value)
+
     def entries(cam_labels, source_rig=None, subdir='realcams', namer=None):
         source_rig = rig if source_rig is None else source_rig
         rows = []
@@ -530,6 +541,8 @@ def main():
                     'w': cam['w'] // ds, 'h': cam['h'] // ds,
                     'transform_matrix': cam['c2w_gl'].tolist(),
                 }
+                if subdir == 'realcams' and label in camera_weights:
+                    row['loss_weight'] = camera_weights[label]
                 # Real cameras only: an eval rig's synthetic views were not filmed.
                 if subdir == 'realcams' and label in time_offsets:
                     row['time_offset'] = time_offsets[label]
