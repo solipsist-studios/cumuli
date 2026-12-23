@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- `.sogst` files can carry a soundtrack (specification revision 17, §4.9): an optional `audio` group holding one MP3, AAC,
+  Opus or FLAC file that plays from the start of the clip. `mux_sogst_audio.py` adds, replaces or removes it without a re-bake.
+  Players that do not know the group play the clip silently, and archives without sound are byte-identical to before.
+
 ## 0.2.1
 
 Pins cumuli-core 0.2.0, cumuli-trainer 0.2.1 and camera-calibration 0.2.0.
