@@ -10,15 +10,15 @@ written from it, do not.
 
 # The `.sogst` format — SOG + spacetime
 
-**Container version 1. Specification revision 16, 2026-11-17.**
+**Container version 1. Specification revision 17, 2026-12-23.**
 
 `.sogst` stores a dynamic (4D) Gaussian splat scene as a ZIP archive of WebP
 attribute textures plus a JSON manifest. Static attributes follow the PlayCanvas
 **SOG v2** conventions byte for byte, so an existing SOG decoder reconstructs
 them unmodified. The spacetime extension adds per-splat linear motion, a
-temporal radial-basis window, an optional second-order motion term, and an
-optional temporal segmentation. The segmentation lets a player cull and stream
-by time.
+temporal radial-basis window, an optional second-order motion term, an
+optional temporal segmentation, and an optional soundtrack. The segmentation
+lets a player cull and stream by time.
 
 The name is literal: **SOG** for the container, **st** for spacetime.
 
@@ -36,12 +36,13 @@ Two roles are defined:
 - an **encoder** produces `.sogst` archives.
 - a **player** (decoder) consumes them.
 
-A **minimal player** MAY ignore the `shN` and `accel` groups and MUST still
-render a conforming file correctly, at reduced fidelity. Everything else is
+A **minimal player** MAY ignore the `shN`, `accel` and `audio` groups and MUST
+still render a conforming file correctly, at reduced fidelity or without sound. Everything else is
 required.
 
 The reference implementation is `scripts/sogst_pack.py` (encoder),
-`scripts/sogst_io.py` (container writer) and `decode_sogst_fields()` in
+`scripts/sogst_io.py` (container writer), `scripts/mux_sogst_audio.py` (adds a
+soundtrack to an existing archive) and `decode_sogst_fields()` in
 `cumuli_core.sogst` (the `deps/cumuli-core` submodule, re-exported by
 `scripts/eval_render.py`). That decoder is the only complete inverse of the
 encoder. Use it as the oracle when you validate an independent implementation.
@@ -110,7 +111,8 @@ Together, the first three rules make a conforming writer's local entry header
 exactly `30 + len(name)` bytes. That fixed size is what makes the streaming
 offsets of §6 computable analytically.
 
-Every other entry is a lossless WebP texture.
+Every other entry is a lossless WebP texture, except the optional soundtrack
+(§4.9).
 
 **Integrity.** Every ZIP entry carries a CRC-32 of its uncompressed bytes in
 its local header. Because entries are stored, that is also the CRC-32 of the
@@ -271,6 +273,8 @@ by `(t − t_center)^2`, over the times the splat is visible.
   "accel":  { "mins": [3], "maxs": [3],
               "files": ["accel_l.webp", "accel_u.webp"] },            // OPTIONAL
 
+  "audio":  { "mime": "audio/mpeg", "files": ["audio.mp3"] },         // OPTIONAL, §4.9
+
   "cov2d_scale": [1.0, 1.0],                                          // OPTIONAL
   "segments": { … },                                                  // OPTIONAL, §5
   "streams":  { … }                                                   // OPTIONAL, §6
@@ -286,11 +290,13 @@ by `(t − t_center)^2`, over the times the splat is visible.
 | `time.min`, `time.max` | yes | Clip bounds in seconds. |
 | `time.fps` | yes | Advisory, for UI frame counters and scrub granularity. It does **not** affect evaluation, because the model is continuous in `t`. |
 | `cov2d_scale` | no | `[kx, ky]` screen-space 2D-covariance multiplier a player applies when rasterising. Compensates trainers whose screen-space footprints were inflated. Absent means `[1, 1]`. |
+| `audio` | no | The clip's soundtrack: its MIME type and the one entry that holds it (§4.9). Absent means the clip is silent. |
 | `means.drop_bits`, `motion.drop_bits`, `accel.drop_bits` | no | Three integers, one per axis: the low bits an encoder dropped from that group's 16-bit grid (§2.2.1). Present whenever any axis of the group is coarsened. Players ignore it. Validators read it. |
 
 `files` arrays name the archive entries that back each group. In the streamed
-layout (§6), they name the *basenames*, and the actual entries are prefixed. A
-player SHOULD resolve textures through `files` rather than hardcode names.
+layout (§6), they name the *basenames*, and the actual entries are prefixed.
+The exceptions are `shN_centroids.webp` and the soundtrack, which belong to no
+splat group and always have their plain names. A player SHOULD resolve textures through `files` rather than hardcode names.
 
 ### 3.1 Unknown keys and forward compatibility
 
@@ -428,6 +434,44 @@ Gating rules, all normative:
 - It is all-or-nothing: an encoder emitting `accel` MUST provide all three axes
   for all `N` splats.
 
+### 4.9 `audio` — `audio.<ext>` (OPTIONAL)
+
+One soundtrack for the clip, already encoded as an ordinary audio file.
+
+| `audio.mime` | codec | entry name |
+|---|---|---|
+| `audio/mpeg` | MP3 (MPEG-1 Layer III) | `audio.mp3` |
+| `audio/mp4` | AAC-LC in an MP4 container | `audio.m4a` |
+| `audio/ogg` | Opus in an Ogg container | `audio.ogg` |
+| `audio/flac` | FLAC | `audio.flac` |
+
+- `audio.files` MUST name exactly one entry. The entry is at the top level of
+  the archive in both layouts, never under a group prefix, and it MUST have
+  the name the table gives for its MIME type.
+- The sound MUST be mono or stereo. MP3 is RECOMMENDED, because it is the
+  format that every browser decodes.
+- The §2 rules apply to the entry as to any other: stored, no extra field, no
+  data descriptor, and a CRC-32 that a player verifies when it reads the entry
+  whole.
+- The entry SHOULD come directly after `meta.json`. A sequential download then
+  has the sound before the scene appears. A player MUST accept it at any
+  position. The offsets of §6 count it like every other entry before them.
+
+**Timing.** Time 0 of the sound is `time.min` of the clip: at clip time `t` the
+sound is at `t - time.min`. The sound starts again with every loop of the clip
+and is cut at `time.max`. A sound shorter than the clip leaves silence until
+the clip loops. A codec's own start delay is not part of the sound. An encoder
+MUST make the *decoded* sound line up with the clip.
+
+**Playback.** What a player does with the sound at other speeds, or when it
+plays the clip backwards, is its own choice. A browser starts sound only after
+a user gesture, so a player SHOULD start the picture without waiting for it.
+
+- A player MAY ignore this group.
+- A player that cannot decode the sound, or does not know the MIME type, MUST
+  still play the clip, silently. It MUST NOT reject the file for that reason.
+  A CRC mismatch is different: it means the file is damaged, and §2 applies.
+
 ## 5. Ordering and temporal segments (OPTIONAL)
 
 Splats in a `.sogst` file are not in arbitrary order. They are laid out as
@@ -559,6 +603,7 @@ A writer emits entries in **play order**:
 
 ```
 meta.json
+audio.mp3                                                 (when there is a soundtrack)
 persistent/means_l.webp, persistent/means_u.webp, …      (geometry + DC colour)
 seg_000/means_l.webp, …
 seg_001/…
@@ -733,7 +778,8 @@ OpsiClear TSOG 1 differs from this format as follows:
 | Splat ordering | Morton within segment groups (§5) | Unspecified; the writer never reorders |
 | Temporal segments, streaming | §§5–6 | None |
 | ZIP rules | Stored only, `meta.json` first, no data descriptors | Stored or DEFLATE, any order, descriptors allowed |
-| Playback defaults, audio | `time.fps` only, advisory | Duration, rate, loop; one audio track |
+| Playback defaults | `time.fps` only, advisory | Duration, rate, loop |
+| Audio | One optional soundtrack, starting at `time.min` (§4.9) | One audio track |
 
 Revision 16 of this format took OpsiClear TSOG 1's mandatory CRC check and
 its rule of rejecting malformed archives rather than repairing them (§2).
@@ -761,6 +807,8 @@ An encoder conforms when:
       the written archive, not just computed.
 - [ ] A coarsened split-plane axis stores only multiples of `2^b`, and its
       group records `drop_bits` (§2.2.1).
+- [ ] A soundtrack, when there is one, is a single top-level entry with the
+      name and MIME type that §4.9 pairs, and decodes in time with the clip.
 - [ ] It never writes ZIP64 records, encrypted entries, data descriptors or
       duplicate entry names (§2).
 
@@ -771,6 +819,9 @@ A player conforms when:
 - [ ] It renders a `degree == 2` file correctly, whether or not it implements
       `accel`.
 - [ ] It renders a file with no `shN` group correctly.
+- [ ] It renders a file with an `audio` group identically to the same file
+      without one, whether or not it plays the sound. A sound that it cannot
+      decode leaves a silent clip, not a failed load.
 - [ ] It treats segment ranges as half-open and applies the §5 drawing rule.
 - [ ] It verifies the CRC-32 of every entry it reads whole, and rejects each
       malformed-archive condition of §2. Test each with its own fixture: a
@@ -906,6 +957,17 @@ first encounter with a second implementation, and that is why the guidance is
 here.
 
 ## Appendix A. Revision history
+
+**Revision 17** — a soundtrack. **No player action is required**: a player that
+follows §3.1 already ignores the new group and plays the clip silently.
+Encoders that write no sound need no change, and their output is the same.
+
+- §4.9 (new): the OPTIONAL `audio` group, one encoded audio file for the clip,
+  with its timing against `time.min` and `time.max`. The timing rules are those
+  of the animated-sog `.asog` soundtrack, so one mix serves both formats.
+- §2, §3, §6: the entry's place in the archive, the manifest key, and that the
+  stream offsets count it.
+- §8, §9: the comparison table and the matching checklist items.
 
 **Revision 16** — archive integrity, from a comparison with OpsiClear TSOG 1.
 **Encoders need no change**: the reference encoder already satisfies every

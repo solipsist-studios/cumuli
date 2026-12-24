@@ -20,6 +20,9 @@ Three entry points, all writers:
     write_sogst()          - whole-clip archive
     write_sogst_streamed() - per-group texture sets in play order
 
+Both writers take an optional soundtrack (section 4.9).  mux_sogst_audio.py
+adds one to an archive that already exists, without a re-bake.
+
 Quantization itself lives in sogst_pack.py.  The per-splat interchange
 format that feeds it is the 4D PLY in cumuli_core.ply: the single
 intermediate between a bake and the container.
@@ -49,6 +52,14 @@ import cumuli_core_path  # noqa: E402,F401  (adds deps/cumuli-core/src if needed
 SOGST_FORMAT_ID = 'sogst'
 SOGST_VERSION = 1
 SOGST_EXTENSION = '.sogst'
+
+# The soundtrack's formats (section 4.9): MIME type -> entry name.
+SOGST_AUDIO_ENTRIES = {
+    'audio/mpeg': 'audio.mp3',
+    'audio/mp4': 'audio.m4a',
+    'audio/ogg': 'audio.ogg',
+    'audio/flac': 'audio.flac',
+}
 
 # Codebook size.  The shN centroid texture widths, the SH coefficient counts
 # per band, the f_rest width check and the canonical per-splat field order
@@ -173,7 +184,26 @@ def _entry(name: str) -> zipfile.ZipInfo:
     zinfo.external_attr = 0o600 << 16
     return zinfo
 
-def write_sogst(out_path: str, meta: dict, textures: dict) -> None:
+
+def _with_audio(meta: dict, audio) -> tuple[dict, list]:
+    """(manifest, entries) for a soundtrack: a copy of `meta` whose `audio`
+    group describes it, and its entry, which goes directly after meta.json
+    so that the sound is there when the scene appears (section 4.9).  With no
+    soundtrack the manifest is returned as it is."""
+    if audio is None:
+        if 'audio' in meta:
+            raise ValueError('the manifest has an audio group and no soundtrack was given')
+        return meta, []
+    data, mime = audio
+    if mime not in SOGST_AUDIO_ENTRIES:
+        raise ValueError(f'audio must be one of {sorted(SOGST_AUDIO_ENTRIES)}, got {mime!r}')
+    if not data:
+        raise ValueError('the soundtrack is empty')
+    name = SOGST_AUDIO_ENTRIES[mime]
+    return {**meta, 'audio': {'mime': mime, 'files': [name]}}, [(name, data)]
+
+
+def write_sogst(out_path: str, meta: dict, textures: dict, audio=None) -> None:
     """Write a whole-clip .sogst archive.
 
     Parameters
@@ -182,6 +212,7 @@ def write_sogst(out_path: str, meta: dict, textures: dict) -> None:
     meta     : meta.json dictionary (from build_sogst_meta()).
     textures : Maps webp filename -> encoded lossless-webp bytes.  Must
                contain every file listed in the meta's `files` entries.
+    audio    : Optional soundtrack, (encoded file bytes, MIME type).
 
     Entries are ZIP_STORED with no extra fields and no data descriptor.
     Webp payloads are already compressed, and the fixed 30 + len(name)
@@ -195,13 +226,16 @@ def write_sogst(out_path: str, meta: dict, textures: dict) -> None:
     if missing:
         raise ValueError(f'write_sogst: missing texture blobs: {sorted(missing)}')
 
+    meta, sound = _with_audio(meta, audio)
     with zipfile.ZipFile(out_path, 'w', compression=zipfile.ZIP_STORED) as zf:
         zf.writestr(_entry('meta.json'), json.dumps(meta))
+        for name, data in sound:
+            zf.writestr(_entry(name), data)
         for name in sorted(expected):
             zf.writestr(_entry(name), textures[name])
 
 
-def write_sogst_streamed(out_path: str, meta: dict, entries, reveal_through: int) -> None:
+def write_sogst_streamed(out_path: str, meta: dict, entries, reveal_through: int, audio=None) -> None:
     """Write a .sogst archive in the streamed layout.
 
     `entries` is an ordered list of (name, bytes) written verbatim after
@@ -213,7 +247,8 @@ def write_sogst_streamed(out_path: str, meta: dict, entries, reveal_through: int
     before it can reveal the scene (end of the first temporal segment's
     geometry).  The byte offset of that point is stored as
     meta.streams.reveal_bytes so progress bars can fill against the
-    reveal, not the whole file.
+    reveal, not the whole file.  `audio` is an optional soundtrack, (encoded
+    file bytes, MIME type), written before `entries`.  Both offsets count it.
 
     Entries are ZIP_STORED with no extra fields, so each entry costs
     exactly 30 + len(name) header bytes.  reveal_bytes is computed
@@ -228,6 +263,9 @@ def write_sogst_streamed(out_path: str, meta: dict, entries, reveal_through: int
     # entry (before shN_centroids/labels): players use it with measured
     # bandwidth to hold the playhead until gap-free playback is possible.
     streams = meta.setdefault('streams', {})
+    meta, sound = _with_audio(meta, audio)   # (shares `streams` with the caller's manifest)
+    entries = sound + list(entries)
+    reveal_through += len(sound)
     geometry_through = next(
         (i for i in range(len(entries) - 1, -1, -1)
          if '/shN_labels' not in entries[i][0] and entries[i][0] != 'shN_centroids.webp'),
